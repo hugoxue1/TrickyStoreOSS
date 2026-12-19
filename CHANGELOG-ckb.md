@@ -17,6 +17,18 @@
 
 ---
 
+## v3.1.4-ckb2（2026-12-19）
+
+- **commit**：`be24cc8`（upgrade-test，v3.1.4-ckb1 之上追加一笔）。
+- **版本号**：v3.1.4-ckb1 → v3.1.4-ckb2；versionCode 242（`be24cc8` 正点提交构建）；构建 `Tricky-Store-OSS-v3.1.4-ckb2-242-be24cc8-Release.zip`。
+- **变更（CA 链回归修复，fixes）**：
+  - **根因**（1219 MI9 daemon log 实证 43 次 `No algorithm found for key`，自 12-18 起潜伏）：O1 叶缓存**命中路径提前 return 不回填 `leafAlgorithms`** + `hackCACertificateChain` 的 `remove()` 消费语义 → 同一 (alias,uid) 第二轮起 CACERT 查询必查空 → 异常被 catch 后**回退真·出厂 CA 链**，与上一轮的假叶拼成混合链（WA 实收：假叶+真过期中间证书 2026-01-08）；
+  - **修复**：`LeafCacheEntry` 携带叶公钥算法，命中路径回填 `leafAlgorithms`；CA 查询改非消费读（清理职责不变：`cleanupKey` 逐键删/`clearLeafAlgorithms` 整表清）；成功日志移入 `hackCACertificateChain` 真实成功分支（原拦截器外层无条件 "Hacked CA certificate chain" 在回退真链时也打成功——1219 错误归因"generator algorithm 属性 bug"的直接误导源；该属性不符实为**无害 WARN**，箱子照常按解析键加载）；
+  - **误归因纠正存档**：1219 档案（LOG_INDEX §3.273 / 收获文档 §三.6）记"生成箱 algorithm 属性 vs 解析键不一致=generator.py 写入 bug"——实证不成立：KeyBoxUtils.storeKeybox 以私钥解析结果为准，属性不符仅 WARN；`kb_deployed.xml` 档案实为**老箱**误标（md5 与设备老箱/备份全同 7a36b8bf），真新箱=`WhatsAppPoker/tools/keybox/pool/tsoss_mi9_1219.xml`（md5 2be59854）。
+- **设备部署（MI9/cepheus，2026-12-19 23:11，热换无重启）**：`service.apk`+`module.prop` 原位 cat 覆盖（备份 `.bak_ckb1_1219`）→ kill daemon 守护循环 2s 复活 → 横幅实证 `module=v3.1.4-ckb2 (242-be24cc8-release)`；新箱同窗口部署热加载 `Successfully updated 1 keyboxes`（md5 2be59854 与 pool 正本一致）。
+- **已知问题**：generator.py 仍写 `algorithm="ecdsa"`（无害 WARN 噪音，决策=保留 Google 标准 keybox 写法不改）。
+- **✅ 红→绿验证闭环（2026-12-19 23:32，MI9 实机）**：修复前基线=`leaf cache hit → CACERT` 100% 抛 No algorithm found（43 次存量）；修复后同键（fa77bb70）重复周期 `leaf cache hit → Hacked CA certificate chain (keybox=EC)` 连续 2 轮全成功，`no_algo` 冻结 43 零新增，ca_ok=3；WA（pid 6648）注入+抓包（cap-6648 4.25MB/45s）+TSOSS 拦截三者共存稳定，WA 已推进至输号屏无崩溃。附带改谳：**今晚 21:05 "注入×WA 必崩"定谳作废**——当时环境=坏箱 TSOSS 拦截期+rezygisk 被 early-loader disable（59 号档机制），环境修正后（ckb2+有效箱+注入选原）注入与抓包完全正常（用户"配置一下就能抓"口径实证成立）。
+
 ## v3.1.4-ckb1（2026-11-21）
 
 - **commit**：`a024bb0`（upgrade-test，前置 `57cc0a9` 日志/`083ad62` 链一致性之上追加）。
