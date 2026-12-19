@@ -94,8 +94,10 @@ object KeystoreInterceptor : BaseKeystoreInterceptor() {
                 }
                 alias.startsWith(Credentials.CA_CERTIFICATE) &&
                     alias.length > Credentials.CA_CERTIFICATE.length -> {
+                    // [v3.1.4-ckb2 CA链回归修复] 成功/失败日志移入 hackCACertificateChain：
+                    // 此处原无条件 "Hacked CA certificate chain" 在回退真链时也打成功，
+                    // 1219 归因事故的直接误导源。
                     response = CertificateHack.hackCACertificateChain(response!!, alias.extractLegacyAlias(), callingUid)
-                    Logger.i("Hacked CA certificate chain for uid=$callingUid")
                     return createByteArrayReply(response)
                 }
             }

@@ -40,6 +40,10 @@ object CertificateHack {
     // 输入不变则输出确定不变（hackLeaf 全部输入可枚举），命中即省去每次的 ASN.1 重建+
     // BC 签名（每查询 1-5ms CPU——发热优化主项，222 号档 T1）。容量上限整体清空（真实
     // 键空间=uid×alias 组合，量级小；失效主路径是 invalidateLeafCache，上限只是保险丝）。
+    // [v3.1.4-ckb2 CA链回归修复] 值改为携带 leaf 公钥算法：命中路径必须用它在
+    // leafAlgorithms 里回填 (alias,uid)——CACERT 查询按该键选 keybox，缺失即整轮
+    // CA 链 hack 失败回退真链（1219 MI9 实证 43 次，现象="No algorithm found for
+    // key"+假叶真链混合输出；根因=O1 缓存命中提前 return 跳过了回填）。
     private const val LEAF_CACHE_MAX = 128
     private data class LeafCacheKey(val uid: Int, val alias: String, val inputSha: ByteArray) {
         override fun equals(other: Any?): Boolean =
@@ -47,7 +51,8 @@ object CertificateHack {
                 other.inputSha.contentEquals(inputSha)
         override fun hashCode(): Int = uid * 31 + alias.hashCode() * 17 + inputSha.contentHashCode()
     }
-    private val leafCache = ConcurrentHashMap<LeafCacheKey, ByteArray>()
+    private data class LeafCacheEntry(val encoded: ByteArray, val algorithm: String)
+    private val leafCache = ConcurrentHashMap<LeafCacheKey, LeafCacheEntry>()
 
     /** keybox/target/patchlevel 变更时由 Config.kt 调用（与 invalidatePatchedResponses 并排）。 */
     fun invalidateLeafCache() {
@@ -171,14 +176,27 @@ object CertificateHack {
     fun hackCACertificateChain(caList: ByteArray?, alias: String, uid: Int): ByteArray {
         if (caList == null) throw UnsupportedOperationException("CA list is null!")
         return try {
+            // [v3.1.4-ckb2 CA链回归修复] 取值改为非消费读：同一 (alias,uid) 的 CACERT 查询
+            // 会反复到来（WA 每轮证明都查 USRCERT+CACERT），O1 时代 remove 的消费语义让
+            // 第二轮起必然查空。清理职责不变：cleanupKey 逐键 remove / clearLeafAlgorithms
+            // 在 keybox·target 变更时整表清。
             val algorithm =
-                leafAlgorithms.remove(KeyIdentifier(alias, uid))
+                leafAlgorithms[KeyIdentifier(alias, uid)]
                     ?: throw UnsupportedOperationException("No algorithm found for key ($alias, $uid)")
             val keybox =
                 KeyBoxUtils.keyboxes[algorithm]
                     ?: KeyBoxUtils.keyboxes.entries.firstOrNull()?.value
                     ?: throw UnsupportedOperationException("Unsupported algorithm: $algorithm")
-            CertificateUtils.run { keybox.certificates.toByteArray() } ?: caList
+            val hacked = CertificateUtils.run { keybox.certificates.toByteArray() }
+            // [v3.1.4-ckb2 CA链回归修复] 成功日志移到真正成功的分支：1219 事故中拦截器
+            // 外层无条件打 "Hacked CA certificate chain"，hack 回退真链时也打成功，
+            // 直接误导了当日归因（把回退当成功）。失败路径仍在 catch 里如实记录。
+            if (hacked != null) {
+                Logger.i("Hacked CA certificate chain (keybox=$algorithm) for uid=$uid")
+                hacked
+            } else {
+                caList
+            }
         } catch (t: Throwable) {
             Logger.e("Failed to hack CA certificate chain", t)
             caList
@@ -199,8 +217,12 @@ object CertificateHack {
         }
         if (inputSha != null) {
             leafCache[LeafCacheKey(uid, alias, inputSha)]?.let { cached ->
+                // [v3.1.4-ckb2 CA链回归修复] 命中路径回填 leafAlgorithms：O1 此前在此提前
+                // return 导致后续 CACERT 查询查空（No algorithm found）→ 回退真·出厂 CA 链，
+                // 与假叶拼成混合链。回填与 miss 路径 211 行同源（同一 leaf 输入同一算法）。
+                leafAlgorithms[KeyIdentifier(alias, uid)] = cached.algorithm
                 Logger.d("leaf cache hit uid=$uid alias=$alias")
-                return cached
+                return cached.encoded
             }
         }
         return try {
@@ -213,7 +235,8 @@ object CertificateHack {
             val encoded = hacked[0].encoded
             if (inputSha != null) {
                 if (leafCache.size >= LEAF_CACHE_MAX) leafCache.clear()
-                leafCache[LeafCacheKey(uid, alias, inputSha)] = encoded
+                leafCache[LeafCacheKey(uid, alias, inputSha)] =
+                    LeafCacheEntry(encoded, leaf.publicKey.algorithm)
             }
             encoded
         } catch (t: Throwable) {
